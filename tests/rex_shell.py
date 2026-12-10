@@ -13,10 +13,10 @@ def run(*args, cwd=None):
 
 
 @contextmanager
-def rex_session(directory, name):
+def rex_session(directory, name, *, env=()):
     session = json.loads(run("rex", "new", name, "--json", "--cwd", directory,
                              "--env", f"ZDOTDIR={directory}", "--shell=none",
-                             "--", DIST / "node", DIST / "terminal.mjs"))
+                             "--", "/usr/bin/env", *env, DIST / "node", DIST / "terminal.mjs"))
     block = session["initial_windows"][0]["block_ids"][0]
 
     def expect(predicate):

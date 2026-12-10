@@ -4,11 +4,11 @@ I liked how VS Code shows suggestions as you type in the terminal, so I built so
 
 ![Typing git ch in Rex with checkout highlighted in the suggestions](docs/popover.png)
 
-Use **↑** and **↓** to highlight a suggestion. Press **Enter** to insert it and close the list. You can then edit the command or press **Enter** again to run it. **Tab** also inserts a suggestion, and **Esc** closes the list and keeps what you've typed.
+Use **↑** and **↓** to highlight a suggestion. Press **Enter** to insert it. You can keep editing or press **Enter** with the list closed to run the command. **Tab** also inserts a suggestion, and **Esc** closes the list and keeps what you've typed.
 
 It picks up aliases from your zsh profile too. If you have `alias gs='git status'`, typing `gs` shows `git status` on the right. Pressing **Tab** inserts `gs`.
 
-Suggestions also depend on where you're working. Inside a Git repo, type `git checkout` followed by a space to see your branches. Type `cd ./` to see directories you can switch to.
+Inside a Git repo, type `git checkout` followed by a space to see your branches. To browse folders, type `cd` followed by a space. Press **Enter** on a folder to add it to the path and see its subfolders. When you reach the folder you want, press **Esc** if the list is open, then **Enter** to run `cd`.
 
 ## Install
 

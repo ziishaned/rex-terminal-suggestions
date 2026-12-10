@@ -46,8 +46,10 @@ function highlight(label: string, query: string): string {
 
 export class SuggestionPanel {
   #firstVisible = 0;
+  #directoryColumn?: number;
 
   render(blob: SuggestionBlob | undefined, active: number, columns: number, cursorX: number, lines: number): ISTermPatch[] {
+    if (!blob?.browseDirectories || !blob.suggestions.length) this.#directoryColumn = undefined;
     if (!blob?.suggestions.length || columns < 16 || lines <= borderRows) return [];
     const count = Math.min(maxRows, lines - borderRows);
     // Keep the current rows until the selection crosses a visible edge.
@@ -58,16 +60,23 @@ export class SuggestionPanel {
     const items = visible.map(s => {
       const isAlias = s.aliasExpansion !== undefined;
       const hint = clean(s.aliasExpansion ?? (s.usage || s.description || ""));
-      return { label: clean(s.name), hint, isAlias, gap: hint ? (isAlias ? 2 : 1) : 0 };
+      const label = clean(s.name) + (blob.browseDirectories && s.type === "folder" ? "/" : "");
+      return { label, hint, isAlias, gap: hint ? (isAlias ? 2 : 1) : 0 };
     });
     const frameWidth = 4; // A border and a space on each side of the text.
     const rowWidths = items.map(i => frameWidth + wcswidth(i.label) + i.gap + wcswidth(i.hint));
     const widthLimit = items.some(i => i.isAlias) ? columns : Math.min(columns, 64);
-    const width = Math.min(widthLimit, Math.max(28, ...rowWidths));
+    const desiredWidth = Math.min(widthLimit, Math.max(28, ...rowWidths));
+    let x = Math.min(Math.max(0, cursorX), columns - desiredWidth);
+    if (blob.browseDirectories) {
+      // Let the command grow beside the cursor while the menu updates in place.
+      x = Math.min(this.#directoryColumn ?? x, Math.max(0, columns - 28));
+      this.#directoryColumn = x;
+    }
+    const width = Math.min(desiredWidth, columns - x);
     const textWidth = width - frameWidth;
     const token = blob.activeToken?.token || "";
     const query = blob.activeToken?.isPath ? token.split("/").pop() || "" : token;
-    const x = Math.min(Math.max(0, cursorX), columns - width);
     const border = background + edge;
     const rule = (left: string, right: string) => border + left + "─".repeat(width - 2) + right + reset;
     const rows = [rule("┌", "┐")];

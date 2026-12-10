@@ -1,3 +1,16 @@
+diff --git a/src/isterm/commandManager.ts b/src/isterm/commandManager.ts
+index ca32ea6..68bbd8e 100644
+--- a/src/isterm/commandManager.ts
++++ b/src/isterm/commandManager.ts
+@@ -193,7 +193,7 @@ export class CommandManager {
+         if (postCursorCommand.endsWith(whitespace)) break; // assume that a command that ends with 4 spaces is terminated, avoids capturing right prompts
+
+         const cell = line.getCell(x);
+-        if (cell == null) continue;
++        if (cell == null || cell.getWidth() === 0) continue;
+         const chars = cell.getChars() == "" ? " " : cell.getChars();
+
+         const beforeCursor = y < cursorLine || (y == cursorLine && x < this.#terminal.buffer.active.cursorX);
 diff --git a/src/runtime/initialize.ts b/src/runtime/initialize.ts
 index 29e4669..a123abc 100644
 --- a/src/runtime/initialize.ts
@@ -23,7 +36,7 @@ index 29e4669..a123abc 100644
    })();
    return runtimeInitialization;
 diff --git a/src/runtime/model.ts b/src/runtime/model.ts
-index ab3648c..b633df5 100644
+index ab3648c..12b6a1a 100644
 --- a/src/runtime/model.ts
 +++ b/src/runtime/model.ts
 @@ -7,6 +7,8 @@ export type Suggestion = {
@@ -35,10 +48,51 @@ index ab3648c..b633df5 100644
    icon: string;
    priority: number;
    insertValue?: string;
+@@ -16,6 +18,7 @@ export type Suggestion = {
+
+ export type SuggestionBlob = {
+   suggestions: Suggestion[];
++  browseDirectories?: boolean;
+   argumentDescription?: string;
+   activeToken?: CommandToken;
+ };
+diff --git a/src/runtime/parser.ts b/src/runtime/parser.ts
+index 7a108c1..5c87ec3 100644
+--- a/src/runtime/parser.ts
++++ b/src/runtime/parser.ts
+@@ -20,7 +20,19 @@ export type CommandToken = {
+ const cmdDelim = /(\|\|)|(&&)|(;)|(\|)/;
+ const spaceRegex = /\s/;
+
++// Recognize the single zsh word written by escapePath before the general
++// command parser interprets separators such as an escaped semicolon.
++const literalCdPath = /^\s*cd[ \t]+((?:\\[^\r\n]|[\p{L}\p{N}_./~-])+)$/u;
++
+ export const parseCommand = (command: string, shell: Shell): CommandToken[] => {
++  const pathWord = shell === Shell.Zsh ? literalCdPath.exec(command)?.[1] : undefined;
++  if (pathWord) {
++    return [
++      { token: "cd", tokenLength: 2, complete: true, isOption: false },
++      // ZLE backspaces one character at a time, including in wide directory names.
++      { token: pathWord.replace(/\\(.)/gu, "$1"), tokenLength: [...pathWord].length, complete: false, isOption: pathWord.startsWith("-") },
++    ];
++  }
+   const lastCommand = command.split(cmdDelim).at(-1)?.trimStart();
+   const tokens = lastCommand ? lex(lastCommand, shell) : [];
+   return sanitizeTokens(tokens, shell);
 diff --git a/src/runtime/replacement.ts b/src/runtime/replacement.ts
-index 81a92eb..feba31c 100644
+index 81a92eb..8ef3ed6 100644
 --- a/src/runtime/replacement.ts
 +++ b/src/runtime/replacement.ts
+@@ -9,7 +9,7 @@ export type ReplacementAction = {
+   insertText: string;
+ };
+
+-const commonPrefixLength = (a: string, b: string): number => {
++const commonPrefixLength = (a: string | string[], b: string | string[]): number => {
+   let i = 0;
+   while (i < a.length && i < b.length && a[i] === b[i]) i++;
+   return i;
 @@ -18,6 +18,8 @@ const commonPrefixLength = (a: string, b: string): number => {
  export const calculateReplacement = (token: CommandToken | undefined, suggestion: Suggestion): ReplacementAction | undefined => {
    const suggestionText = suggestion.insertValue ?? suggestion.name + " ";
@@ -48,8 +102,26 @@ index 81a92eb..feba31c 100644
    if (token == null || token.complete) {
      if (!suggestionText.trim()) return undefined;
      return { backspaceCount: 0, insertText: suggestionText };
+@@ -45,3 +47,17 @@ export const calculateReplacement = (token: CommandToken | undefined, suggestion
+ export const applyReplacement = (action: ReplacementAction): string => {
+   return "\u007F".repeat(action.backspaceCount) + action.insertText;
+ };
++
++// Compare the actual zsh spelling (including escapes) so completing a child
++// only edits the differing suffix. ZLE counts characters, not UTF-16 units.
++export const prepareDirectoryEdit = (command: string, action: ReplacementAction) => {
++  const chars = [...command];
++  const start = Math.max(0, chars.length - action.backspaceCount);
++  const replaced = chars.slice(start);
++  const inserted = [...action.insertText];
++  const shared = commonPrefixLength(replaced, inserted);
++  return {
++    target: chars.slice(0, start).join("") + action.insertText,
++    input: applyReplacement({ backspaceCount: replaced.length - shared, insertText: inserted.slice(shared).join("") }),
++  };
++};
 diff --git a/src/runtime/runtime.ts b/src/runtime/runtime.ts
-index 85bdfb7..427311b 100644
+index 85bdfb7..fd08899 100644
 --- a/src/runtime/runtime.ts
 +++ b/src/runtime/runtime.ts
 @@ -2,11 +2,14 @@
@@ -68,7 +140,22 @@ index 85bdfb7..427311b 100644
  import { endTiming, startTiming } from "../utils/performance.js";
  import { clearImplicitGeneratorState } from "./generatorCache.js";
  import { clearGeneratedSpecCache, genSubcommand, getGeneratedSubcommand, getSpecNames, loadSpec } from "./specs.js";
-@@ -264,32 +267,31 @@ const runSubcommand = async (
+@@ -43,6 +46,14 @@ export const getSuggestions = async (cmd: string, cwd: string, shell: Shell, sig
+     if (result.suggestions.length == 0 && !result.argumentDescription) return;
+
+     const activeToken = lastCommand?.complete ? undefined : lastCommand;
++    if (subcommand.name === "cd") {
++      // Fig includes ../ even in an empty directory. Only offer it when browsing
++      // the initial list or typing a directory name, so Enter can finish at a leaf.
++      const suggestions = activeToken?.isPathComplete
++        ? result.suggestions.filter(s => s.name !== "..")
++        : result.suggestions;
++      return { ...result, suggestions, activeToken, browseDirectories: true };
++    }
+     return { ...result, activeToken };
+   } finally {
+     endTiming("runtime.getSuggestions", suggestionTiming);
+@@ -264,32 +275,31 @@ const runSubcommand = async (
    return runSubcommand(tokens.slice(1), allTokens, subcommand, cwd, shell, persistentOptions, acceptedTokens.concat(activeToken), undefined, undefined, signal);
  };
  
@@ -301,7 +388,7 @@ index 9774b1c..9435cb9 100644
  
  type FilterStrategy = "fuzzy" | "prefix" | "default";
 diff --git a/src/runtime/utils.ts b/src/runtime/utils.ts
-index 654265e..6419e8f 100644
+index 654265e..7edceac 100644
 --- a/src/runtime/utils.ts
 +++ b/src/runtime/utils.ts
 @@ -84,8 +84,15 @@ export const getShellWhitespaceEscapeChar = (shell: Shell): string => {
@@ -322,11 +409,21 @@ index 654265e..6419e8f 100644
  
  export const buildExecuteShellCommand =
    (timeout: number, signal?: AbortSignal): Fig.ExecuteCommandFunction =>
+@@ -147,7 +154,8 @@ export const resolveCwd = async (
+   if (cmdToken == null || cmdToken.complete) return { cwd, pathy: false, complete: false };
+   const { token: rawToken, isQuoted } = cmdToken;
+   const sep = getPathSeparator(shell);
+-  const escapedToken = !isQuoted ? rawToken.replaceAll(" ", "\\ ") : rawToken;
++  // parseCommand already decoded zsh's escaped spaces for filesystem access.
++  const escapedToken = !isQuoted && shell !== Shell.Zsh ? rawToken.replaceAll(" ", "\\ ") : rawToken;
+   if (escapedToken === "~") return { cwd: homedir(), pathy: true, complete: false };
+   if (escapedToken === `~${sep}`) return { cwd: homedir(), pathy: true, complete: true };
+   if (!escapedToken.includes(sep)) return { cwd, pathy: false, complete: false };
 diff --git a/src/ui/suggestionManager.ts b/src/ui/suggestionManager.ts
-index 079399f..728092a 100644
+index 079399f..37200cd 100644
 --- a/src/ui/suggestionManager.ts
 +++ b/src/ui/suggestionManager.ts
-@@ -3,8 +3,7 @@
+@@ -3,30 +3,18 @@
  
  import { Suggestion, SuggestionBlob } from "../runtime/model.js";
  import type { ISTerm, ISTermPatch } from "../isterm/pty.js";
@@ -336,7 +433,11 @@ index 079399f..728092a 100644
  import { Shell } from "../utils/shell.js";
  import log from "../utils/log.js";
  import { type Binding, getConfig } from "../utils/config.js";
-@@ -15,18 +14,7 @@ import { initializeRuntime } from "../runtime/initialize.js";
+-import { calculateReplacement, applyReplacement } from "../runtime/replacement.js";
++import { calculateReplacement, applyReplacement, prepareDirectoryEdit } from "../runtime/replacement.js";
+ import { getCommandCacheKey } from "../runtime/parser.js";
+ import { initializeRuntime } from "../runtime/initialize.js";
+
  type SuggestionRuntime = Pick<Awaited<ReturnType<typeof initializeRuntime>>, "getSuggestions"> &
    Partial<Pick<Awaited<ReturnType<typeof initializeRuntime>>, "clearTransientSuggestionState">>;
  
@@ -356,15 +457,62 @@ index 079399f..728092a 100644
  
  export type KeyPressEvent = [string | null | undefined, KeyPress];
  
-@@ -49,6 +37,7 @@ export class SuggestionManager {
+@@ -49,6 +37,8 @@ export class SuggestionManager {
    // during history navigation that still needs prompt-scoped cleanup.
    #commandKey: string | undefined;
    #activeSuggestionIdx: number;
 +  readonly #panel = new SuggestionPanel();
++  #directoryTarget?: string;
    #suggestBlob?: SuggestionBlob;
    #shell: Shell;
    #hiddenBy?: "dismiss" | "history";
-@@ -147,102 +136,12 @@ export class SuggestionManager {
+@@ -81,6 +71,7 @@ export class SuggestionManager {
+
+   async suspend(): Promise<void> {
+     const commandCleared = this.#commandKey !== "" || this.#abortController != null;
++    this.#directoryTarget = undefined;
+     this.invalidate();
+     this.#commandKey = "";
+     this.#suggestBlob = undefined;
+@@ -100,6 +91,9 @@ export class SuggestionManager {
+     const commandState = this.#term.getCommandState();
+     const commandText = commandState.commandText;
+     const shouldSuggest = !!commandText && !this.#hiddenBy && !commandState.hasOutput;
++    // zsh can echo a single completion in chunks. Keep the parent menu on
++    // screen until the completed path has a result of its own.
++    if (shouldSuggest && this.#directoryTarget?.startsWith(commandText) && commandText !== this.#directoryTarget) return false;
+     const commandKey = shouldSuggest ? `${this.#term.cwd}\u0000${getCommandCacheKey(commandText, this.#shell)}` : "";
+     if (shouldSuggest && commandKey === this.#commandKey) {
+       return false;
+@@ -117,6 +111,7 @@ export class SuggestionManager {
+     }
+     if (!shouldSuggest) {
+       const changed = this.#suggestBlob != null || this.#activeSuggestionIdx !== 0;
++      this.#directoryTarget = undefined;
+       this.#suggestBlob = undefined;
+       this.#activeSuggestionIdx = 0;
+       return changed;
+@@ -131,6 +126,7 @@ export class SuggestionManager {
+         return false;
+       }
+       this.#commandKey = commandKey;
++      this.#directoryTarget = undefined;
+       this.#suggestBlob = suggestionBlob;
+       this.#activeSuggestionIdx = 0;
+       return true;
+@@ -139,6 +135,11 @@ export class SuggestionManager {
+         log.debug({ msg: "suggestion generation aborted", commandText, shell: this.#shell });
+         return false;
+       }
++      if (this.#directoryTarget !== undefined && ownVersion === this.#requestVersion) {
++        log.debug({ msg: "directory suggestions failed", commandText, e: (e as Error).message });
++        this._clearSuggestions();
++        return true;
++      }
+       throw e;
+     } finally {
+       if (this.#abortController === abortController) {
+@@ -147,102 +148,12 @@ export class SuggestionManager {
      }
    }
  
@@ -469,21 +617,32 @@ index 079399f..728092a 100644
    }
  
    private _startHistoryNavigation(): void {
-@@ -255,14 +154,33 @@
+@@ -255,14 +166,54 @@ export class SuggestionManager {
      this.#hiddenBy = "history";
    }
 
 +  private _insertSuggestion(suggestion: Suggestion): boolean {
 +    const action = calculateReplacement(this.#suggestBlob?.activeToken, suggestion);
 +    if (!action) return false;
++    const command = this.#term.getCommandState().commandText;
++    if (this.#suggestBlob?.browseDirectories && suggestion.type === "folder" && command) {
++      const edit = prepareDirectoryEdit(command, action);
++      if (!edit.input) return false;
++      this.invalidate();
++      this.#directoryTarget = edit.target;
++      this.#term.write(edit.input);
++      return true;
++    }
 +    this.#term.write(applyReplacement(action));
 +    return true;
 +  }
 +
-+  private _dismissSuggestions(): void {
++  private _clearSuggestions(hiddenBy?: "dismiss"): void {
 +    this.invalidate();
++    this.#directoryTarget = undefined;
++    this.#commandKey = undefined;
 +    this.#suggestBlob = undefined;
-+    this.#hiddenBy = "dismiss";
++    this.#hiddenBy = hiddenBy;
 +  }
 +
    update(keyPress: KeyPress, allowBindings = true): KeyPressAction {
@@ -494,30 +653,43 @@ index 079399f..728092a 100644
      const next = matchesBinding(keyPress, bindings.nextSuggestion);
 -    if (name == "return") {
 -      this.#term.clearCommand(); // clear the current command on enter
++    const accept = matchesBinding(keyPress, bindings.acceptSuggestion);
++    if (this.#directoryTarget !== undefined) {
++      if ((name === "return" && !shift && !ctrl && !meta) || accept || previous || next) return "consume";
++      if (matchesBinding(keyPress, bindings.dismissSuggestions)) {
++        this._clearSuggestions("dismiss");
++        return "redraw";
++      }
++      this._clearSuggestions();
++    }
 +    if (name === "return") {
 +      const selected = this.#suggestBlob?.suggestions[this.#activeSuggestionIdx];
 +      if (allowBindings && selected && !shift && !ctrl && !meta) {
 +        this._insertSuggestion(selected);
-+        this._dismissSuggestions();
++        if (this.#directoryTarget !== undefined) return "consume";
++        this._clearSuggestions("dismiss");
 +        return "redraw";
 +      }
 +      this.#term.clearCommand();
      }
 
      const continuingHistory = this.#hiddenBy === "history" && (previous || next);
-@@ -276,8 +194,7 @@
+@@ -276,8 +227,7 @@ export class SuggestionManager {
      }
 
      if (matchesBinding(keyPress, bindings.dismissSuggestions)) {
 -      this.#suggestBlob = undefined;
 -      this.#hiddenBy = "dismiss";
-+      this._dismissSuggestions();
++      this._clearSuggestions("dismiss");
      } else if (previous || next) {
        let nextIndex = this.#activeSuggestionIdx + (previous ? -1 : 1);
        const lastIndex = this.#suggestBlob.suggestions.length - 1;
-@@ -293,10 +210,7 @@
+@@ -291,12 +241,9 @@ export class SuggestionManager {
+       }
+       if (nextIndex === this.#activeSuggestionIdx) return "consume";
        this.#activeSuggestionIdx = nextIndex;
-     } else if (matchesBinding(keyPress, bindings.acceptSuggestion)) {
+-    } else if (matchesBinding(keyPress, bindings.acceptSuggestion)) {
++    } else if (accept) {
        const suggestion = this.#suggestBlob.suggestions[this.#activeSuggestionIdx];
 -      if (suggestion == null) return "forward";
 -      const action = calculateReplacement(this.#suggestBlob.activeToken, suggestion);
