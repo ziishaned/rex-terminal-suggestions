@@ -1,54 +1,65 @@
 # Terminal Suggestions for Rex
 
-Open the Rex command palette and choose **Terminal Suggestions: New Tab**. Type `git ch` to see a popover at the cursor with matching Git commands and their argument hints. The panel opens above the prompt when there is room and below it near the top of the pane.
+I liked how VS Code shows suggestions as you type in the terminal, so I built something similar for Rex. Type `git ch` and you'll see commands like `checkout` and `cherry-pick`, along with the arguments they take.
 
-![Git suggestions in a Rex pane](docs/popover.png)
+![Typing git ch in Rex with checkout highlighted in the suggestions](docs/popover.png)
 
-| Key | Action |
-| --- | --- |
-| ↑ or ↓ | Move the highlight |
-| Tab | Insert the highlighted suggestion and keep editing |
-| Esc | Dismiss the popover and keep the typed text |
-| Return | Run the command line |
+Use **↑** and **↓** to pick a suggestion, then press **Tab** to insert it. You can keep editing until you're ready to press **Return**. **Esc** closes the list and leaves what you've typed in place.
 
-Inside a repository, try `git checkout ` to see branch names. Type `cd ./` to browse directories. Suggestions use the current working directory. Command names come from the interactive zsh profile, including aliases and executables. For aliases, the popover shows the command on the right. Tab inserts the alias name.
+It picks up aliases from your zsh profile too. If you have `alias gs='git status'`, typing `gs` shows `git status` on the right. Pressing **Tab** inserts `gs`.
+
+Suggestions also depend on where you're working. Inside a Git repo, type `git checkout` followed by a space to see your branches. Type `cd ./` to see directories you can switch to.
 
 ## Install
 
-Use macOS or Linux with Rex, zsh, Node.js 22, npm, and the standard `patch` utility. In the project directory, run:
+You'll need Rex, zsh, Node.js 22, npm, and `patch` on macOS or Linux. From the plugin directory, install the dependencies and build the plugin.
 
 ```sh
 npm ci
 npm run build
+```
+
+Next, link the plugin into your Rex config directory. If you use a custom `REX_CONFIG`, the link belongs next to that file.
+
+```sh
 rex_dir="${XDG_CONFIG_HOME:-$HOME/.config}/rex"
+if [ -n "${REX_CONFIG:-}" ]; then
+    rex_dir=$(dirname "$REX_CONFIG")
+fi
 mkdir -p "$rex_dir"
 if [ ! -e "$rex_dir/terminal_suggestions" ]; then
     ln -s "$PWD" "$rex_dir/terminal_suggestions"
 fi
 ```
 
-If you use a custom `REX_CONFIG`, place the link beside that file. Add this line to Rex’s `init.lua` and run `rex config check && rex config reload`.
+Load the plugin from Rex's `init.lua`.
 
 ```lua
 require("terminal_suggestions.plugin")
 ```
 
-You can also launch a suggestion tab from the shell with `rex do terminal_suggestions_new_tab`.
+Run `rex config check && rex config reload`, then choose **Terminal Suggestions: New Tab** from the command palette. You can also open one from the shell with `rex do terminal_suggestions_new_tab`. For remote Rex sessions, build and link the plugin on the host that runs the shell.
 
-### Enable suggestions in every new local tab on macOS
+### Use it in every new tab on macOS
 
-In Rex, open **Settings → Terminal → Shell**. From the plugin directory, run the following command and paste its output into **Startup Command**.
+If you usually open tabs with **⌘T** or the **+** button, you can have them start with suggestions already on. Run this from the plugin directory and paste the output into **Settings → Terminal → Shell → Startup Command** in Rex.
 
 ```sh
 printf '"%s/dist/node" "%s/dist/terminal.mjs"\n' "$PWD" "$PWD"
 ```
 
-Open a tab with **⌘T** or the **+** button and type `git ch` to see suggestions.
+Open a new local tab and try `git ch`.
 
-## Implementation
+## How it works
 
-The Lua action in `plugin.lua` opens a tab in the current directory. The tab runs the terminal renderer with your interactive login zsh. The renderer tracks terminal cells so it can restore the underlying output when you dismiss the panel. Its shell integration uses temporary, per-session startup files. Each remote host needs its own build and module link.
+The Lua action opens a tab in your current directory. It starts your interactive zsh with temporary startup files for that tab. The renderer draws the list above the prompt when there's room, or below it near the top of the terminal. When you dismiss the list, the text underneath reappears.
 
-The popover layout is in `popup/panel.ts`. The build applies `popup/inshellisense.patch` to a temporary copy of the pinned MIT-licensed dependency. The patch adds inline argument signatures, fuzzy matching for subcommands and options, and placement above the prompt. Run `npm run build` after editing the renderer, then open a new suggestion tab. [Microsoft inshellisense source](https://github.com/microsoft/inshellisense/tree/eede835d71e8b3e218d20501016b36db18dc238a) · [License](popup/INSHELLISENSE-LICENSE)
+The suggestions come from Microsoft's inshellisense. During the build, `popup/inshellisense.patch` adds argument hints and fuzzy matching for subcommands and options to a temporary copy. [Upstream source](https://github.com/microsoft/inshellisense/tree/eede835d71e8b3e218d20501016b36db18dc238a) · [Upstream license](popup/INSHELLISENSE-LICENSE)
 
-To uninstall, first clear **Startup Command** if you set it for this plugin, or restore your previous command. Remove the `require` line and any shortcut you added, run `rex config reload`, then unlink `terminal_suggestions` from the Rex configuration directory.
+If you want to change how the popover looks, start with `popup/panel.ts`. Run `npm run build` after your edits and open a fresh suggestion tab to try them.
+
+## Uninstall
+
+If you changed **Startup Command**, clear it or put your previous command back. Remove the plugin's `require` line and any shortcut you added from `init.lua`, run `rex config reload`, then remove the `terminal_suggestions` symlink from your Rex config directory.
+
+[MIT license](LICENSE)
