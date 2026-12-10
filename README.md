@@ -33,11 +33,17 @@ If you use a custom `REX_CONFIG`, place the link beside that file. Add this line
 require("terminal_suggestions.plugin")
 ```
 
-You can also launch a tab from the shell with `rex do terminal_suggestions_new_tab`. For **⌘T** to open suggestion tabs, add this optional binding to `init.lua` and reload Rex.
+You can also launch a suggestion tab from the shell with `rex do terminal_suggestions_new_tab`.
 
-```lua
-rex.bind("cmd+t", "terminal_suggestions_new_tab")
+### Enable suggestions in every new local tab on macOS
+
+In Rex, open **Settings → Terminal → Shell**. From the plugin directory, run the following command and paste its output into **Startup Command**.
+
+```sh
+printf '"%s/dist/node" "%s/dist/terminal.mjs"\n' "$PWD" "$PWD"
 ```
+
+Open a tab with **⌘T** or the **+** button and type `git ch` to see suggestions.
 
 ## Implementation
 
@@ -45,4 +51,4 @@ The Lua action in `plugin.lua` opens a tab in the current directory. The tab run
 
 The popover layout is in `popup/panel.ts`. The build applies `popup/inshellisense.patch` to a temporary copy of the pinned MIT-licensed dependency. The patch adds inline argument signatures, fuzzy matching for subcommands and options, and placement above the prompt. Run `npm run build` after editing the renderer, then open a new suggestion tab. [Microsoft inshellisense source](https://github.com/microsoft/inshellisense/tree/eede835d71e8b3e218d20501016b36db18dc238a) · [License](popup/INSHELLISENSE-LICENSE)
 
-To uninstall, remove the `require` line and any shortcut you added, run `rex config reload`, then unlink `terminal_suggestions` from the Rex configuration directory.
+To uninstall, first clear **Startup Command** if you set it for this plugin, or restore your previous command. Remove the `require` line and any shortcut you added, run `rex config reload`, then unlink `terminal_suggestions` from the Rex configuration directory.
