@@ -124,6 +124,44 @@ index 85bdfb7..427311b 100644
      activeToken: token,
    };
  };
+diff --git a/src/runtime/specs.ts b/src/runtime/specs.ts
+--- a/src/runtime/specs.ts
++++ b/src/runtime/specs.ts
+@@ -9,6 +9,7 @@
+ import path from "node:path";
+ import { pathToFileURL } from "node:url";
+ import { CommandToken } from "./parser.js";
++import { withBranchDeleteCompletions } from "./gitBranches.js";
+ import { buildExecuteShellCommand } from "./utils.js";
+ import { getConfig } from "../utils/config.js";
+ import log from "../utils/log.js";
+@@ -125,19 +126,20 @@
+   cwd: string,
+   signal?: AbortSignal,
+ ): Promise<Fig.Subcommand | undefined> => {
+-  const subcommand = getSubcommand(spec);
+-  if (!subcommand?.generateSpec) return subcommand;
++  const base = getSubcommand(spec);
++  if (!base?.generateSpec) return base;
+-
++
+   signal?.throwIfAborted();
+   // Capture this prompt's cache so an in-flight generation cannot populate the next prompt's cache.
+-  const cache = getConfig().cacheGeneratedSpecs && subcommand.cache !== false ? generatedSpecs : undefined;
++  const cache = getConfig().cacheGeneratedSpecs && base.cache !== false ? generatedSpecs : undefined;
+   const cached = cache?.get(spec)?.get(cwd);
+   if (cached != null) return cached;
+-
++
++  const subcommand = base.name === "git" ? withBranchDeleteCompletions(base, cwd) : base;
+   const executeShellCommand = buildExecuteShellCommand(5000, signal);
+   try {
+     const generated = getSubcommand(
+-      await subcommand.generateSpec(
++      await base.generateSpec(
+         tokens.map((token) => token.token),
+         (command) => executeShellCommand({ ...command, cwd: command.cwd ?? cwd }),
+       ),
 diff --git a/src/runtime/suggestion.ts b/src/runtime/suggestion.ts
 index 9774b1c..9435cb9 100644
 --- a/src/runtime/suggestion.ts

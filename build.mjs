@@ -11,6 +11,7 @@ try {
   cpSync(path.join(upstream, 'src'), path.join(staging, 'src'), { recursive: true });
   execFileSync('patch', ['-f', '-p1', '-i', path.join(root, 'popup/inshellisense.patch')], { cwd: staging, stdio: 'inherit' });
   cpSync(path.join(root, 'popup/panel.ts'), path.join(staging, 'src/ui/panel.ts'));
+  cpSync(path.join(root, 'popup/gitBranches.ts'), path.join(staging, 'src/runtime/gitBranches.ts'));
   cpSync(path.join(root, 'popup/entry.ts'), path.join(staging, 'src/entry.ts'));
   await build({
     entryPoints: [path.join(staging, 'src/entry.ts')],
