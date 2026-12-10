@@ -1,0 +1,10 @@
+{
+  "name": "rex-terminal-suggestions",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs" },
+  "dependencies": {
+    "@microsoft/inshellisense": "https://codeload.github.com/microsoft/inshellisense/tar.gz/eede835d71e8b3e218d20501016b36db18dc238a"
+  },
+  "devDependencies": { "esbuild": "0.27.2" }
+}

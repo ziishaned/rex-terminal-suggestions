@@ -1,0 +1,491 @@
+diff --git a/src/runtime/initialize.ts b/src/runtime/initialize.ts
+index 29e4669..a123abc 100644
+--- a/src/runtime/initialize.ts
++++ b/src/runtime/initialize.ts
+@@ -1,7 +1,7 @@
+ // Copyright (c) Microsoft Corporation.
+ // Licensed under the MIT License.
+ 
+-import { setupZshDotfiles, Shell } from "../utils/shell.js";
++import { Shell } from "../utils/shell.js";
+ 
+ type RuntimeModule = typeof import("./runtime.js");
+ 
+@@ -9,9 +9,8 @@ let runtimeInitialization: Promise<RuntimeModule> | undefined;
+ 
+ export const initializeRuntime = (shell: Shell): Promise<RuntimeModule> => {
+   runtimeInitialization ??= (async () => {
+-    const zshSetup = shell == Shell.Zsh ? setupZshDotfiles() : Promise.resolve();
+     const [runtime, alias, specs] = await Promise.all([import("./runtime.js"), import("./alias.js"), import("./specs.js")]);
+-    await Promise.all([specs.loadLocalSpecsSet(), alias.loadAliases(shell), zshSetup]);
++    await Promise.all([specs.loadLocalSpecsSet(), alias.loadAliases(shell)]);
+     return runtime;
+   })();
+   return runtimeInitialization;
+diff --git a/src/runtime/model.ts b/src/runtime/model.ts
+index ab3648c..b633df5 100644
+--- a/src/runtime/model.ts
++++ b/src/runtime/model.ts
+@@ -7,6 +7,8 @@ export type Suggestion = {
+   name: string;
+   allNames: string[];
+   description?: string;
++  usage?: string;
++  aliasExpansion?: string;
+   icon: string;
+   priority: number;
+   insertValue?: string;
+diff --git a/src/runtime/replacement.ts b/src/runtime/replacement.ts
+index 81a92eb..feba31c 100644
+--- a/src/runtime/replacement.ts
++++ b/src/runtime/replacement.ts
+@@ -18,6 +18,8 @@ const commonPrefixLength = (a: string, b: string): number => {
+ export const calculateReplacement = (token: CommandToken | undefined, suggestion: Suggestion): ReplacementAction | undefined => {
+   const suggestionText = suggestion.insertValue ?? suggestion.name + " ";
+ 
++  if (/[\x00-\x1f\x7f-\x9f]/u.test(suggestionText)) return;
++
+   if (token == null || token.complete) {
+     if (!suggestionText.trim()) return undefined;
+     return { backspaceCount: 0, insertText: suggestionText };
+diff --git a/src/runtime/runtime.ts b/src/runtime/runtime.ts
+index 85bdfb7..427311b 100644
+--- a/src/runtime/runtime.ts
++++ b/src/runtime/runtime.ts
+@@ -2,11 +2,14 @@
+ // Licensed under the MIT License.
+ 
+ import { parseCommand, CommandToken } from "./parser.js";
++import { readFile } from "node:fs/promises";
++import path from "node:path";
++import { zdotdir } from "../utils/shell.js";
+ import { getArgDrivenRecommendation, getSubcommandDrivenRecommendation, SuggestionIcons } from "./suggestion.js";
+ import { Suggestion, SuggestionBlob } from "./model.js";
+ import { resolveCwd } from "./utils.js";
+ import { Shell } from "../utils/shell.js";
+-import { aliasExpand, getAliasNames } from "./alias.js";
++import { aliasExpand } from "./alias.js";
+ import { endTiming, startTiming } from "../utils/performance.js";
+ import { clearImplicitGeneratorState } from "./generatorCache.js";
+ import { clearGeneratedSpecCache, genSubcommand, getGeneratedSubcommand, getSpecNames, loadSpec } from "./specs.js";
+@@ -264,32 +267,31 @@ const runSubcommand = async (
+   return runSubcommand(tokens.slice(1), allTokens, subcommand, cwd, shell, persistentOptions, acceptedTokens.concat(activeToken), undefined, undefined, signal);
+ };
+ 
++let shellNames: string[] | undefined;
++const shellAliases = new Map<string, string>();
+ const runCommand = async (token: CommandToken): Promise<SuggestionBlob | undefined> => {
+-  const specs = prefixMatches(getSpecNames(), token.token);
+-  const aliases = prefixMatches(getAliasNames(), token.token);
++  if (!shellNames) {
++    try {
++      const snapshot = await readFile(path.join(zdotdir, "commands"), "utf8");
++      const fields = snapshot.split("\0");
++      const namesEnd = fields.indexOf("");
++      for (let i = namesEnd + 1; i + 1 < fields.length; i += 2) {
++        shellAliases.set(fields[i], fields[i + 1]);
++      }
++      shellNames = [...new Set([...fields.slice(0, namesEnd), ...shellAliases.keys()])].sort();
++    } catch {
++      // The first redraw may race shell startup. Retry on the next edit.
++    }
++  }
++  const known = new Set(getSpecNames());
++  const matches = prefixMatches(shellNames ?? getSpecNames(), token.token);
++  matches.sort((a, b) => Number(b === token.token) - Number(a === token.token)
++    || Number(known.has(b)) - Number(known.has(a)) || a.length - b.length || a.localeCompare(b));
+   return {
+-    suggestions: [
+-      ...aliases.map(
+-        (alias) =>
+-          ({
+-            name: alias,
+-            type: "shortcut",
+-            allNames: [alias],
+-            icon: SuggestionIcons.Shortcut,
+-            priority: 100,
+-          }) as Suggestion,
+-      ),
+-      ...specs.map(
+-        (spec) =>
+-          ({
+-            name: spec,
+-            type: "subcommand",
+-            allNames: [spec],
+-            icon: SuggestionIcons.Subcommand,
+-            priority: 40,
+-          }) as Suggestion,
+-      ),
+-    ],
++    suggestions: matches.map(name => ({
++      name, type: "subcommand", allNames: [name], icon: SuggestionIcons.Subcommand, priority: 40,
++      aliasExpansion: shellAliases.get(name),
++    })),
+     activeToken: token,
+   };
+ };
+diff --git a/src/runtime/suggestion.ts b/src/runtime/suggestion.ts
+index 9774b1c..9435cb9 100644
+--- a/src/runtime/suggestion.ts
++++ b/src/runtime/suggestion.ts
+@@ -102,6 +102,15 @@ const getPathy = (type: Fig.SuggestionType | undefined): boolean => {
+   return type === "file" || type === "folder";
+ };
+ 
++function usageHint(s: Fig.Subcommand | Fig.Option): string | undefined {
++  if (!s.args) return;
++  const args = Array.isArray(s.args) ? s.args : [s.args];
++  return args.map(arg => {
++    const name = (arg.name || "arg") + (arg.isVariadic ? "…" : "");
++    return arg.isOptional ? "[" + name + "]" : "<" + name + ">";
++  }).join(" ");
++}
++
+ const toSuggestion = (suggestion: Fig.Suggestion, name?: string, type?: Fig.SuggestionType): Suggestion | undefined => {
+   if (suggestion.name == null) return;
+   return {
+@@ -111,7 +120,8 @@ const toSuggestion = (suggestion: Fig.Suggestion, name?: string, type?: Fig.Sugg
+     allNames: suggestion.name instanceof Array ? suggestion.name : [suggestion.name],
+     priority: getSuggestionPriority(suggestion),
+     insertValue: suggestion.insertValue,
+-    type: suggestion.type,
++    type: type ?? suggestion.type,
++    usage: usageHint(suggestion as Fig.Subcommand),
+     hidden: suggestion.hidden,
+   };
+ };
+@@ -150,7 +160,8 @@ const isExactMatch = (suggestion: Suggestion, partialCmd: string, token: string
+ const sortSuggestions = (suggestions: Suggestion[], partialCmd: string | undefined, token: string | undefined): Suggestion[] => {
+   if (!partialCmd) return suggestions.sort((a, b) => b.priority - a.priority);
+   const byExactMatchThenPriority = (a: Suggestion, b: Suggestion) =>
+-    Number(isExactMatch(b, partialCmd, token)) - Number(isExactMatch(a, partialCmd, token)) || b.priority - a.priority;
++    Number(isExactMatch(b, partialCmd, token)) - Number(isExactMatch(a, partialCmd, token)) || b.priority - a.priority
++    || getMatchRelevance(b.name, partialCmd) - getMatchRelevance(a.name, partialCmd);
+   const sorted = suggestions.sort(byExactMatchThenPriority);
+   const pathIndexes = sorted.flatMap((s, i) => (getPathy(s.type) ? [i] : []));
+   const rankedPaths = pathIndexes
+@@ -172,77 +183,27 @@ function filter<T extends Fig.BaseSuggestion & { name?: Fig.SingleOrArray<string
+   partialCmd: string | undefined,
+   suggestionType: Fig.SuggestionType | undefined,
+ ): Suggestion[] {
+-  if (!partialCmd) return suggestions.map((s) => toSuggestion(s, undefined, suggestionType)).filter((s) => s != null) as Suggestion[];
+-  const normalizedPartialCmd = partialCmd.toLowerCase();
+-
+-  switch (filterStrategy) {
+-    case "fuzzy":
+-      return suggestions
+-        .map((s) => {
+-          if (s.name == null) return;
+-          if (s.name instanceof Array) {
+-            const matchedName = s.name.find((n) => n === partialCmd) ?? s.name.find((n) => n.toLowerCase().includes(normalizedPartialCmd));
+-            return matchedName != null
+-              ? {
+-                  name: matchedName,
+-                  description: s.description,
+-                  icon: getIcon(s.icon, s.type ?? suggestionType),
+-                  allNames: s.name,
+-                  priority: s.priority ?? 50,
+-                  insertValue: s.insertValue,
+-                  type: s.type,
+-                  hidden: s.hidden,
+-                }
+-              : undefined;
+-          }
+-          return s.name.toLowerCase().includes(normalizedPartialCmd)
+-            ? {
+-                name: s.name,
+-                description: s.description,
+-                icon: getIcon(s.icon, s.type ?? suggestionType),
+-                allNames: [s.name],
+-                priority: s.priority ?? 50,
+-                insertValue: s.insertValue,
+-                type: s.type,
+-                hidden: s.hidden,
+-              }
+-            : undefined;
+-        })
+-        .filter((s) => s != null) as Suggestion[];
+-    default:
+-      return suggestions
+-        .map((s) => {
+-          if (s.name == null) return;
+-          if (s.name instanceof Array) {
+-            const matchedName = s.name.find((n) => n === partialCmd) ?? s.name.find((n) => n.toLowerCase().startsWith(normalizedPartialCmd));
+-            return matchedName != null
+-              ? {
+-                  name: matchedName,
+-                  description: s.description,
+-                  icon: getIcon(s.icon, s.type ?? suggestionType),
+-                  allNames: s.name,
+-                  insertValue: s.insertValue,
+-                  priority: s.priority ?? 50,
+-                  type: s.type,
+-                  hidden: s.hidden,
+-                }
+-              : undefined;
+-          }
+-          return s.name.toLowerCase().startsWith(normalizedPartialCmd)
+-            ? {
+-                name: s.name,
+-                description: s.description,
+-                icon: getIcon(s.icon, s.type ?? suggestionType),
+-                allNames: [s.name],
+-                insertValue: s.insertValue,
+-                priority: s.priority ?? 50,
+-                type: s.type,
+-                hidden: s.hidden,
+-              }
+-            : undefined;
+-        })
+-        .filter((s) => s != null) as Suggestion[];
++  const needle = partialCmd?.toLowerCase() ?? "";
++  const match = (value: string) => {
++    const name = value.toLowerCase();
++    if (name.startsWith(needle)) return true;
++    if (suggestionType === "subcommand" || suggestionType === "option") {
++      let index = 0;
++      for (const ch of name) if (ch === needle[index]) index++;
++      return index === needle.length;
++    }
++    return filterStrategy === "fuzzy" && name.includes(needle);
++  };
++  const result: Suggestion[] = [];
++  for (const entry of suggestions) {
++    if (!entry.name) continue;
++    const names = Array.isArray(entry.name) ? entry.name : [entry.name];
++    const name = needle ? names.find(n => n === partialCmd) ?? names.find(match) : getLong(entry.name);
++    if (name == null) continue;
++    const item = toSuggestion(entry, name, suggestionType);
++    if (item) result.push(item);
+   }
++  return result;
+ }
+ 
+ type FilterStrategy = "fuzzy" | "prefix" | "default";
+diff --git a/src/runtime/utils.ts b/src/runtime/utils.ts
+index 654265e..6419e8f 100644
+--- a/src/runtime/utils.ts
++++ b/src/runtime/utils.ts
+@@ -84,8 +84,15 @@ export const getShellWhitespaceEscapeChar = (shell: Shell): string => {
+   }
+ };
+ 
+-export const escapePath = (value: string | undefined, shell: Shell): string | undefined =>
+-  value != null && needsQuoted(value, getShellQuoteChar(shell)) ? quoteString(value, getShellQuoteChar(shell)) : value;
++export const escapePath = (value: string | undefined, shell: Shell): string | undefined => {
++  if (value == null) return;
++  if (shell === Shell.Zsh) {
++    // Keep paths as one editable zsh word, including spaces and shell metacharacters.
++    const home = value.startsWith("~/") ? "~/" : "";
++    return home + value.slice(home.length).replace(/[^\p{L}\p{N}_./-]/gu, char => "\\" + char);
++  }
++  return needsQuoted(value, getShellQuoteChar(shell)) ? quoteString(value, getShellQuoteChar(shell)) : value;
++};
+ 
+ export const buildExecuteShellCommand =
+   (timeout: number, signal?: AbortSignal): Fig.ExecuteCommandFunction =>
+diff --git a/src/ui/suggestionManager.ts b/src/ui/suggestionManager.ts
+index 079399f..fdef904 100644
+--- a/src/ui/suggestionManager.ts
++++ b/src/ui/suggestionManager.ts
+@@ -3,8 +3,7 @@
+ 
+ import { Suggestion, SuggestionBlob } from "../runtime/model.js";
+ import type { ISTerm, ISTermPatch } from "../isterm/pty.js";
+-import { getExpandedBoxSize, renderBox, truncateText, truncateMultilineText } from "./utils.js";
+-import chalk from "chalk";
++import { panelHeight, SuggestionPanel } from "./panel.js";
+ import { Shell } from "../utils/shell.js";
+ import log from "../utils/log.js";
+ import { type Binding, getConfig } from "../utils/config.js";
+@@ -15,18 +14,7 @@ import { initializeRuntime } from "../runtime/initialize.js";
+ type SuggestionRuntime = Pick<Awaited<ReturnType<typeof initializeRuntime>>, "getSuggestions"> &
+   Partial<Pick<Awaited<ReturnType<typeof initializeRuntime>>, "clearTransientSuggestionState">>;
+ 
+-const getMaxSuggestions = () => getConfig().maxSuggestions ?? 5;
+-const suggestionWidth = 40;
+-const borderWidth = 2;
+-const minBoxSize = borderWidth + 1;
+-// The description is stacked below the suggestions when they don't fit side by side.
+-const isStacked = (columns: number) => columns < suggestionWidth + getConfig().descriptionWidth;
+-export const getMaxLines = (columns = Infinity) => {
+-  const { descriptionHeight, truncateDescriptions } = getConfig();
+-  if (!truncateDescriptions) return Infinity;
+-  // Reserve an extra line for an unhandled newline at the end of the command.
+-  return (isStacked(columns) ? borderWidth * 2 + getMaxSuggestions() + descriptionHeight : borderWidth + Math.max(getMaxSuggestions(), descriptionHeight)) + 1;
+-};
++export const getMaxLines = () => panelHeight;
+ 
+ export type KeyPressEvent = [string | null | undefined, KeyPress];
+ 
+@@ -49,6 +37,7 @@ export class SuggestionManager {
+   // during history navigation that still needs prompt-scoped cleanup.
+   #commandKey: string | undefined;
+   #activeSuggestionIdx: number;
++  readonly #panel = new SuggestionPanel();
+   #suggestBlob?: SuggestionBlob;
+   #shell: Shell;
+   #hiddenBy?: "dismiss" | "history";
+@@ -147,102 +136,12 @@ export class SuggestionManager {
+     }
+   }
+ 
+-  private _renderDescription(description: string | undefined, width: number, maxWidth: number, availableLines: number) {
+-    if (!description || availableLines < minBoxSize) return { rows: [], width: 0 };
+-    const { descriptionHeight, truncateDescriptions } = getConfig();
+-    const size = truncateDescriptions
+-      ? { width: Math.min(width, maxWidth), height: Math.min(descriptionHeight + borderWidth, availableLines) }
+-      : getExpandedBoxSize(description, width, descriptionHeight + borderWidth, maxWidth, availableLines);
+-    return {
+-      rows: renderBox(truncateMultilineText(description, size.width - borderWidth, size.height - borderWidth), size.width),
+-      width: size.width,
+-    };
+-  }
+-
+-  private _renderSuggestions(suggestions: Suggestion[], activeSuggestionIdx: number, width: number) {
+-    return renderBox(
+-      suggestions.map((suggestion, idx) => {
+-        const suggestionText = `${suggestion.icon} ${suggestion.name}`;
+-        const truncatedSuggestion = truncateText(suggestionText, width - borderWidth);
+-        return idx == activeSuggestionIdx ? chalk.bgHex(getConfig().activeSuggestionBackgroundColor)(truncatedSuggestion) : truncatedSuggestion;
+-      }),
+-      width,
+-    );
+-  }
+-
+-  private _calculatePadding(suggestionPanelWidth: number, descriptionPanelWidth: number, cursorX: number): { padding: number; swapDescription: boolean } {
+-    const wrappedPadding = cursorX % this.#term.cols;
+-    const maxPadding = this.#term.cols - suggestionPanelWidth - descriptionPanelWidth;
+-    const swapDescription = wrappedPadding > maxPadding && descriptionPanelWidth > 0;
+-    const swappedPadding = swapDescription ? Math.max(wrappedPadding - descriptionPanelWidth, 0) : wrappedPadding;
+-    const padding = Math.min(swappedPadding, maxPadding);
+-    return { padding, swapDescription };
+-  }
+-
+-  private _getSuggestionPage(suggestions: Suggestion[], availableLines: number) {
+-    this.#activeSuggestionIdx = Math.max(0, Math.min(this.#activeSuggestionIdx, suggestions.length - 1));
+-    const pageSize = Math.max(1, Math.min(getMaxSuggestions(), availableLines - borderWidth));
+-    const pageStart = Math.floor(this.#activeSuggestionIdx / pageSize) * pageSize;
+-    const page = suggestions.slice(pageStart, pageStart + pageSize);
+-    const activeIndex = this.#activeSuggestionIdx - pageStart;
+-    return { page, activeIndex, activeSuggestion: page.at(activeIndex) };
+-  }
+-
+-  private _renderSideBySide(
+-    suggestionRows: string[],
+-    descriptionRows: string[],
+-    suggestionPanelWidth: number,
+-    descriptionPanelWidth: number,
+-    direction: "above" | "below",
+-    cursorX: number,
+-  ): ISTermPatch[] {
+-    const { swapDescription, padding } = this._calculatePadding(suggestionPanelWidth, descriptionPanelWidth, cursorX);
+-    const suggestionPanel = { rows: suggestionRows, width: suggestionPanelWidth };
+-    const descriptionPanel = { rows: descriptionRows, width: descriptionPanelWidth };
+-    const [left, right] = swapDescription ? [descriptionPanel, suggestionPanel] : [suggestionPanel, descriptionPanel];
+-    const maxRows = Math.max(left.rows.length, right.rows.length);
+-    const rowAt = (rows: string[], index: number) => rows[direction === "above" ? index - maxRows + rows.length : index];
+-    const patches: ISTermPatch[] = [];
+-    for (let i = 0; i < maxRows; i++) {
+-      const leftRow = rowAt(left.rows, i);
+-      const rightRow = rowAt(right.rows, i);
+-      patches.push({
+-        startX: padding + (leftRow == null ? left.width : 0),
+-        length: (leftRow == null ? 0 : left.width) + (rightRow == null ? 0 : right.width),
+-        data: (leftRow ?? "") + (rightRow ?? ""),
+-      });
+-    }
+-    return patches;
+-  }
+-
+   async exec(): Promise<boolean> {
+     return await this._loadSuggestions();
+   }
+ 
+-  render(direction: "above" | "below", cursorX: number, availableLines = getMaxLines(this.#term.cols)): ISTermPatch[] {
+-    if (!this.#suggestBlob || this.#term.cols < minBoxSize || availableLines < minBoxSize) {
+-      return [];
+-    }
+-    const { suggestions, argumentDescription } = this.#suggestBlob;
+-    const { page, activeIndex, activeSuggestion } = this._getSuggestionPage(suggestions, availableLines);
+-    const description = activeSuggestion?.description || argumentDescription;
+-    const { descriptionWidth } = getConfig();
+-    const stacked = page.length === 0 || isStacked(this.#term.cols);
+-    const baseWidth = page.length > 0 ? suggestionWidth : descriptionWidth;
+-    const descriptionPanel = this._renderDescription(
+-      description,
+-      stacked ? Math.max(baseWidth, descriptionWidth) : descriptionWidth,
+-      stacked ? this.#term.cols : this.#term.cols - suggestionWidth,
+-      availableLines - (stacked && page.length > 0 ? page.length + borderWidth : 0),
+-    );
+-    const panelWidth = Math.min(stacked ? Math.max(baseWidth, descriptionPanel.width) : baseWidth, this.#term.cols);
+-    const suggestionRows = page.length > 0 ? this._renderSuggestions(page, activeIndex, panelWidth) : [];
+-
+-    if (stacked) {
+-      const { padding } = this._calculatePadding(panelWidth, 0, cursorX);
+-      return [...suggestionRows, ...descriptionPanel.rows].map((data) => ({ startX: padding, length: panelWidth, data }));
+-    }
+-    return this._renderSideBySide(suggestionRows, descriptionPanel.rows, panelWidth, descriptionPanel.width, direction, cursorX);
++  render(_direction: "above" | "below", cursorX: number, availableLines = panelHeight): ISTermPatch[] {
++    return this.#panel.render(this.#suggestBlob, this.#activeSuggestionIdx, this.#term.cols, cursorX, availableLines);
+   }
+ 
+   private _startHistoryNavigation(): void {
+diff --git a/src/ui/suggestionRenderer.ts b/src/ui/suggestionRenderer.ts
+index d076304..a120aa4 100644
+--- a/src/ui/suggestionRenderer.ts
++++ b/src/ui/suggestionRenderer.ts
+@@ -108,14 +108,14 @@ export class SuggestionRenderer {
+   }
+ 
+   #layout(cursor: CursorState): RenderSnapshot["layout"] {
+-    const maxLines = getMaxLines(this.#term.cols);
++    const maxLines = getMaxLines();
+     const { remainingLines, cursorY } = cursor;
+-    const direction = remainingLines >= maxLines ? "below" : cursorY >= maxLines ? "above" : remainingLines >= cursorY ? "below" : "above";
++    const direction = cursorY >= maxLines ? "above" : remainingLines >= maxLines ? "below" : remainingLines >= cursorY ? "below" : "above";
+     return { direction, lines: this.#linesFor(direction, cursor) };
+   }
+ 
+   #linesFor(direction: Direction, { cursorY, remainingLines }: CursorState): number {
+-    return Math.min(getMaxLines(this.#term.cols), direction === "above" ? cursorY : remainingLines);
++    return Math.min(getMaxLines(), direction === "above" ? cursorY : remainingLines);
+   }
+ 
+   #snapshot(bufferType: PatchBuffer = "active"): RenderSnapshot {
+diff --git a/src/utils/constants.ts b/src/utils/constants.ts
+index 0f36a20..e5d2e16 100644
+--- a/src/utils/constants.ts
++++ b/src/utils/constants.ts
+@@ -2,6 +2,8 @@
+ // Licensed under the MIT License.
+ 
+ import path from "node:path";
++import { createRequire } from "node:module";
++const resolve = createRequire(import.meta.url).resolve;
+ import os from "node:os";
+ import fs from "node:fs";
+ 
+@@ -47,7 +49,7 @@ export const xdgConfigPath = resolveConfigFilePath(homeDirectory, xdgConfigHome)
+ const resourcePaths = getResourcePaths(allResourcesPath);
+ export const loggingResourcesPath = resourcePaths.logging;
+ export const nativeResourcesPath = resourcePaths.native;
+-export const shellResourcesPath = resourcePaths.shell;
+-export const specResourcesPath = resourcePaths.spec;
++export const shellResourcesPath = path.join(path.dirname(resolve("@microsoft/inshellisense/package.json")), "shell");
++export const specResourcesPath = path.dirname(resolve("@withfig/autocomplete/build/index.js"));
+ export const initResourcesPath = resourcePaths.init;
+ export const versionResourcePath = resourcePaths.version;
+diff --git a/src/utils/shell.ts b/src/utils/shell.ts
+index 7e26ef1..89dbbb2 100644
+--- a/src/utils/shell.ts
++++ b/src/utils/shell.ts
+@@ -51,7 +51,7 @@ export const initSupportedShells = supportedShells.filter((shell) => shell != Sh
+ export const aliasSupportedShells = [Shell.Bash, Shell.Zsh];
+ 
+ export const userZdotdir = process.env?.ZDOTDIR ?? os.homedir() ?? `~`;
+-export const zdotdir = path.join(os.tmpdir(), `is-zsh-${process.pid}`);
++export const zdotdir = fs.mkdtempSync(path.join(os.tmpdir(), "rex-suggestions-"));
+ 
+ export const checkShellConfigs = (): Shell[] => {
+   const shellsWithoutConfigs: Shell[] = [];
