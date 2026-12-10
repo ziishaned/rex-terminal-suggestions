@@ -323,7 +323,7 @@ index 654265e..6419e8f 100644
  export const buildExecuteShellCommand =
    (timeout: number, signal?: AbortSignal): Fig.ExecuteCommandFunction =>
 diff --git a/src/ui/suggestionManager.ts b/src/ui/suggestionManager.ts
-index 079399f..fdef904 100644
+index 079399f..728092a 100644
 --- a/src/ui/suggestionManager.ts
 +++ b/src/ui/suggestionManager.ts
 @@ -3,8 +3,7 @@
@@ -469,6 +469,64 @@ index 079399f..fdef904 100644
    }
  
    private _startHistoryNavigation(): void {
+@@ -255,14 +154,33 @@
+     this.#hiddenBy = "history";
+   }
+
++  private _insertSuggestion(suggestion: Suggestion): boolean {
++    const action = calculateReplacement(this.#suggestBlob?.activeToken, suggestion);
++    if (!action) return false;
++    this.#term.write(applyReplacement(action));
++    return true;
++  }
++
++  private _dismissSuggestions(): void {
++    this.invalidate();
++    this.#suggestBlob = undefined;
++    this.#hiddenBy = "dismiss";
++  }
++
+   update(keyPress: KeyPress, allowBindings = true): KeyPressAction {
+     const { name, shift, ctrl, meta } = keyPress;
+     const arrow = name === "up" || name === "down";
+     const { bindings, suggestionBoundaryAction } = getConfig();
+     const previous = matchesBinding(keyPress, bindings.previousSuggestion);
+     const next = matchesBinding(keyPress, bindings.nextSuggestion);
+-    if (name == "return") {
+-      this.#term.clearCommand(); // clear the current command on enter
++    if (name === "return") {
++      const selected = this.#suggestBlob?.suggestions[this.#activeSuggestionIdx];
++      if (allowBindings && selected && !shift && !ctrl && !meta) {
++        this._insertSuggestion(selected);
++        this._dismissSuggestions();
++        return "redraw";
++      }
++      this.#term.clearCommand();
+     }
+
+     const continuingHistory = this.#hiddenBy === "history" && (previous || next);
+@@ -276,8 +194,7 @@
+     }
+
+     if (matchesBinding(keyPress, bindings.dismissSuggestions)) {
+-      this.#suggestBlob = undefined;
+-      this.#hiddenBy = "dismiss";
++      this._dismissSuggestions();
+     } else if (previous || next) {
+       let nextIndex = this.#activeSuggestionIdx + (previous ? -1 : 1);
+       const lastIndex = this.#suggestBlob.suggestions.length - 1;
+@@ -293,10 +210,7 @@
+       this.#activeSuggestionIdx = nextIndex;
+     } else if (matchesBinding(keyPress, bindings.acceptSuggestion)) {
+       const suggestion = this.#suggestBlob.suggestions[this.#activeSuggestionIdx];
+-      if (suggestion == null) return "forward";
+-      const action = calculateReplacement(this.#suggestBlob.activeToken, suggestion);
+-      if (action == null) return "forward";
+-      this.#term.write(applyReplacement(action));
++      if (!suggestion || !this._insertSuggestion(suggestion)) return "forward";
+     } else {
+       if (name === "c" && ctrl) this.#term.clearCommand();
+       return "forward";
 diff --git a/src/ui/suggestionRenderer.ts b/src/ui/suggestionRenderer.ts
 index d076304..a120aa4 100644
 --- a/src/ui/suggestionRenderer.ts
