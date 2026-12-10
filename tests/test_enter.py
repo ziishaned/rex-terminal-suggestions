@@ -7,6 +7,33 @@ from rex_shell import rex_session, run
 
 
 class EnterCompletion(unittest.TestCase):
+    def test_enter_runs_the_highlighted_alias_but_tab_leaves_it_editable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".zshrc").write_text(
+                "unset HISTFILE\nPROMPT='test %% '\n"
+                'git() { print -r -- "$*" >> executed; }\n'
+                "alias gst='git status'\nalias gsta='git stash push'\n"
+            )
+            executed = root / "executed"
+            with rex_session(root, "test-alias-enter") as (block, expect):
+                for move_down, expected in [(False, ["status"]), (True, ["status", "stash push"])]:
+                    run("rex", "send", "-b", block, "gst")
+                    expect(lambda _, rows: [row.split()[0] for row in rows[:2]] == ["gst", "gsta"])
+                    if move_down:
+                        run("rex", "send-key", "-b", block, "down")
+                    run("rex", "send-key", "-b", block, "enter")
+                    expect(lambda screen, _: screen.rstrip().endswith("test %"))
+                    self.assertEqual(executed.read_text().splitlines(), expected)
+
+                run("rex", "send", "-b", block, "gst")
+                expect(lambda _, rows: any(row.startswith("gsta ") for row in rows))
+                run("rex", "send-key", "-b", block, "down")
+                run("rex", "send-key", "-b", block, "tab")
+                run("rex", "send", "-b", block, "--", "--keep-index")
+                expect(lambda screen, _: "test % gsta --keep-index" in screen)
+                self.assertEqual(executed.read_text().splitlines(), ["status", "stash push"])
+
     def test_enter_inserts_selected_command_and_leaves_it_editable(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

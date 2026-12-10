@@ -6,7 +6,7 @@ I liked how VS Code shows suggestions as you type in the terminal, so I built so
 
 Use **↑** and **↓** to highlight a suggestion. Press **Enter** to insert it. You can keep editing or press **Enter** with the list closed to run the command. **Tab** also inserts a suggestion, and **Esc** closes the list and keeps what you've typed.
 
-It picks up aliases from your zsh profile too. If you have `alias gs='git status'`, typing `gs` shows `git status` on the right. Pressing **Tab** inserts `gs`.
+It picks up aliases from your zsh profile too. If you have `alias gst='git status'`, typing `gst` shows `git status` on the right. Press **Enter** to run the highlighted alias immediately, or **Tab** to fill it in and keep editing.
 
 Inside a Git repo, type `git checkout` followed by a space to see your branches. To browse folders, type `cd` followed by a space. Press **Enter** on a folder to add it to the path and see its subfolders. When you reach the folder you want, press **Esc** if the list is open, then **Enter** to run `cd`.
 
