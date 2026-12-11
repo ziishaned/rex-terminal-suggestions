@@ -420,7 +420,7 @@ index 654265e..7edceac 100644
    if (escapedToken === `~${sep}`) return { cwd: homedir(), pathy: true, complete: true };
    if (!escapedToken.includes(sep)) return { cwd, pathy: false, complete: false };
 diff --git a/src/ui/suggestionManager.ts b/src/ui/suggestionManager.ts
-index 079399f..a795889 100644
+index 079399f..6febe84 100644
 --- a/src/ui/suggestionManager.ts
 +++ b/src/ui/suggestionManager.ts
 @@ -3,30 +3,18 @@
@@ -617,7 +617,7 @@ index 079399f..a795889 100644
    }
  
    private _startHistoryNavigation(): void {
-@@ -255,14 +166,69 @@ export class SuggestionManager {
+@@ -255,14 +166,71 @@ export class SuggestionManager {
      this.#hiddenBy = "history";
    }
 
@@ -665,16 +665,18 @@ index 079399f..a795889 100644
 +    if (name === "return") {
 +      const selected = this.#suggestBlob?.suggestions[this.#activeSuggestionIdx];
 +      if (allowBindings && selected && !shift && !ctrl && !meta) {
-+        if (selected.aliasExpansion !== undefined && !this.#suggestBlob?.activeToken?.isQuoted
++        const activeToken = this.#suggestBlob?.activeToken;
++        const token = activeToken?.token;
++        const command = this.#term.getCommandState().commandText;
++        const standaloneClear = selected.name === "clear" && command?.trimStart() === token;
++        if ((selected.aliasExpansion !== undefined || standaloneClear) && !activeToken?.isQuoted
 +          && /^[^\s\p{C}\\'"`$;&|<>()!]+!*$/u.test(selected.name)) {
-+          const token = this.#suggestBlob?.activeToken?.token;
-+          const command = this.#term.getCommandState().commandText;
 +          const commandKey = command && `${this.#term.cwd}\u0000${getCommandCacheKey(command, this.#shell)}`;
 +          const current = commandKey === this.#commandKey;
 +          this._clearSuggestions("dismiss");
 +          if (!current || !token || !command?.endsWith(token) || !selected.name.startsWith(token)) return "redraw";
 +
-+          // Complete the alias itself and let zsh expand it on the original Enter.
++          // Complete the command name and forward the original Enter to zsh.
 +          const suffix = selected.name.slice(token.length);
 +          if (suffix) this.#term.write(suffix);
 +          this.#term.clearCommand();
@@ -689,7 +691,7 @@ index 079399f..a795889 100644
      }
 
      const continuingHistory = this.#hiddenBy === "history" && (previous || next);
-@@ -276,8 +242,7 @@ export class SuggestionManager {
+@@ -276,8 +244,7 @@ export class SuggestionManager {
      }
 
      if (matchesBinding(keyPress, bindings.dismissSuggestions)) {
@@ -699,7 +701,7 @@ index 079399f..a795889 100644
      } else if (previous || next) {
        let nextIndex = this.#activeSuggestionIdx + (previous ? -1 : 1);
        const lastIndex = this.#suggestBlob.suggestions.length - 1;
-@@ -291,12 +256,9 @@ export class SuggestionManager {
+@@ -291,12 +258,9 @@ export class SuggestionManager {
        }
        if (nextIndex === this.#activeSuggestionIdx) return "consume";
        this.#activeSuggestionIdx = nextIndex;

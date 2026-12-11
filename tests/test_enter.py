@@ -7,6 +7,41 @@ from rex_shell import rex_session, run
 
 
 class EnterCompletion(unittest.TestCase):
+    def test_enter_runs_standalone_clear(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".zshrc").write_text(
+                "unset HISTFILE\nPROMPT='test %% '\n"
+                "clear() { print -r -- clear >> executed; command clear; }\n"
+                'git() { print -r -- "git $*" >> executed; }\n'
+            )
+            executed = root / "executed"
+            with rex_session(root, "test-clear-enter") as (block, expect):
+                for count, prefix in enumerate(("cle", "clear"), start=1):
+                    run("rex", "send", "-b", block, prefix)
+                    rows = expect(lambda _, rows: "clear" in rows)
+                    for _ in range(rows.index("clear")):
+                        run("rex", "send-key", "-b", block, "down")
+                    run("rex", "send-key", "-b", block, "enter")
+                    expect(lambda screen, _: screen.strip() == "test %")
+                    self.assertEqual(executed.read_text().splitlines(), ["clear"] * count)
+
+                run("rex", "send", "-b", block, "cle")
+                rows = expect(lambda _, rows: "clear" in rows)
+                for _ in range(rows.index("clear")):
+                    run("rex", "send-key", "-b", block, "down")
+                run("rex", "send-key", "-b", block, "tab")
+                run("rex", "send", "-b", block, "--", "-x")
+                expect(lambda screen, _: "test % clear -x" in screen)
+                run("rex", "send-key", "-b", block, "ctrl+c")
+                expect(lambda screen, _: screen.rstrip().endswith("test %"))
+
+                run("rex", "send", "-b", block, "git stash cle")
+                expect(lambda _, rows: rows and rows[0].split()[0] == "clear")
+                run("rex", "send-key", "-b", block, "enter")
+                expect(lambda screen, rows: not rows and screen.rstrip().endswith("test % git stash clear"))
+                self.assertEqual(executed.read_text().splitlines(), ["clear", "clear"])
+
     def test_enter_runs_the_highlighted_alias_but_tab_leaves_it_editable(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
